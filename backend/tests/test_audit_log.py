@@ -30,4 +30,43 @@ def test_metadata_json(cliente, admin):
 
 
 def test_audit_sem_login_401(cliente):
-    assert cliente.get("/api/audit-log").status_code == 401
+    resposta = cliente.get("/api/audit-log")
+    assert resposta.status_code == 401
+    corpo = resposta.json()
+    assert "detail" in corpo
+    assert not isinstance(corpo, list)
+
+
+def test_audit_rbac_usuario_403(cliente, admin):
+    audit_store.registrar("evento_privado", admin["id"], 1, "dashboard", {"sigilo": "alto"})
+    cliente.post("/api/users", json={"nome": "Consultor", "username": "consultor1", "senha": "senha12345", "papel": "usuario"})
+    _login(cliente, "consultor1", "senha12345")
+
+    resposta = cliente.get("/api/audit-log")
+    assert resposta.status_code == 403
+    corpo = resposta.json()
+    assert corpo == {"detail": "Acesso restrito a administradores."}
+    assert "evento_privado" not in str(corpo)
+
+
+def test_audit_rbac_cliente_403(cliente, admin):
+    audit_store.registrar("evento_privado", admin["id"], 1, "dashboard", {"sigilo": "alto"})
+    cliente.post("/api/users", json={"nome": "Cliente Externo", "username": "cliente1", "senha": "senha12345", "papel": "cliente"})
+    _login(cliente, "cliente1", "senha12345")
+
+    resposta = cliente.get("/api/audit-log")
+    assert resposta.status_code == 403
+    corpo = resposta.json()
+    assert corpo == {"detail": "Acesso restrito a administradores."}
+    assert "evento_privado" not in str(corpo)
+
+
+def test_audit_rbac_admin_200(cliente, admin):
+    audit_store.registrar("evento_admin", admin["id"], 1, "dashboard")
+    _login(cliente, "admin", "admin123456")
+
+    resposta = cliente.get("/api/audit-log")
+    assert resposta.status_code == 200
+    lista = resposta.json()
+    assert isinstance(lista, list)
+    assert any(e["evento"] == "evento_admin" for e in lista)

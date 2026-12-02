@@ -98,23 +98,45 @@ def obter_dashboard(dbid: int, projeto_id: int, db_url=None) -> dict | None:
         conn.close()
 
 
-def listar_internos(db_url=None) -> list[dict]:
-    """Lista dashboards com eh_interno=true (todos os projetos)."""
+def listar_internos(cliente_usuario_id: int | None = None, db_url=None) -> list[dict]:
+    """Lista dashboards com eh_interno=true (todos os projetos ou restrito por cliente_usuario_id)."""
     conn = _conn(db_url)
     try:
         if _sqlite(db_url):
-            linhas = conn.execute(
-                """select id, projeto_id, nome, layout_json, eh_interno, criado_em, atualizado_em
-                   from dashboards where eh_interno = 1 order by id desc""",
-            ).fetchall()
+            if cliente_usuario_id is None:
+                linhas = conn.execute(
+                    """select d.id, d.projeto_id, d.nome, d.layout_json, d.eh_interno, d.criado_em, d.atualizado_em
+                       from dashboards d where d.eh_interno = 1 order by d.id desc""",
+                ).fetchall()
+            else:
+                linhas = conn.execute(
+                    """select d.id, d.projeto_id, d.nome, d.layout_json, d.eh_interno, d.criado_em, d.atualizado_em
+                       from dashboards d
+                       join projetos p on p.id = d.projeto_id
+                       where d.eh_interno = 1 and p.cliente_usuario_id = ?
+                       order by d.id desc""",
+                    (cliente_usuario_id,),
+                ).fetchall()
             dashboards = [dict(linha) for linha in linhas]
         else:
-            dashboards = list(
-                conn.execute(
-                    """select id, projeto_id, nome, layout_json, eh_interno, criado_em, atualizado_em
-                       from public.dashboards where eh_interno = true order by id desc"""
-                ).fetchall()
-            )
+            if cliente_usuario_id is None:
+                dashboards = list(
+                    conn.execute(
+                        """select d.id, d.projeto_id, d.nome, d.layout_json, d.eh_interno, d.criado_em, d.atualizado_em
+                           from public.dashboards d where d.eh_interno = true order by d.id desc"""
+                    ).fetchall()
+                )
+            else:
+                dashboards = list(
+                    conn.execute(
+                        """select d.id, d.projeto_id, d.nome, d.layout_json, d.eh_interno, d.criado_em, d.atualizado_em
+                           from public.dashboards d
+                           join public.projetos p on p.id = d.projeto_id
+                           where d.eh_interno = true and p.cliente_usuario_id = %s
+                           order by d.id desc""",
+                        (cliente_usuario_id,),
+                    ).fetchall()
+                )
         for d in dashboards:
             d["layout_json"] = _normalizar_json(d["layout_json"])
             d["eh_interno"] = bool(d["eh_interno"])

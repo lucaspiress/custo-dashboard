@@ -12,13 +12,6 @@ import Botao from '../components/ui/Botao'
 import Modal from '../components/ui/Modal'
 import KpiCard from '../components/KpiCard'
 
-const ICONE_UPLOAD = (
-  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-    <polyline points="17 8 12 3 7 8" />
-    <line x1="12" y1="3" x2="12" y2="15" />
-  </svg>
-)
 const ICONE_ABRIR = (
   <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
@@ -65,6 +58,11 @@ function ModalProjeto({
   aoSalvar,
   aoCancelar,
   salvando,
+  planilha,
+  aoSelecionarPlanilha,
+  erroModal,
+  erroNome,
+  bloqueado,
 }: {
   titulo: string
   valorNome: string
@@ -77,14 +75,24 @@ function ModalProjeto({
   aoSalvar: () => void
   aoCancelar: () => void
   salvando: boolean
+  planilha?: File | null
+  aoSelecionarPlanilha?: (file: File | undefined) => void
+  erroModal?: string
+  erroNome?: string
+  bloqueado?: boolean
 }) {
+  const [arrastando, setArrastando] = useState(false)
+  const inputPlanilhaRef = useRef<HTMLInputElement>(null)
   return (
-    <Modal titulo={titulo} onFechar={aoCancelar}>
+    <Modal titulo={titulo} onFechar={() => { if (!bloqueado) aoCancelar() }}>
+      <div className="max-h-[calc(100dvh-8rem)] overflow-y-auto pr-1">
       <label className="block text-[12px] mb-1.5" style={{ color: 'var(--cor-mutado)' }}>Nome do projeto</label>
       <input
         autoFocus
         value={valorNome}
         onChange={(e) => onNome(e.target.value)}
+        aria-label="Nome do projeto"
+        disabled={bloqueado}
         onKeyDown={(e) => e.key === 'Enter' && void aoSalvar()}
         placeholder="Ex.: Cliente X — Filiais 2026"
         className="w-full rounded-lg px-3 py-2 text-sm border outline-none mb-3"
@@ -98,6 +106,8 @@ function ModalProjeto({
       <input
         value={valorCliente}
         onChange={(e) => onCliente(e.target.value)}
+        aria-label="Cliente (opcional)"
+        disabled={bloqueado}
         onKeyDown={(e) => e.key === 'Enter' && void aoSalvar()}
         placeholder="Nome do cliente"
         className="w-full rounded-lg px-3 py-2 text-sm border outline-none mb-3"
@@ -113,6 +123,8 @@ function ModalProjeto({
       <select
         value={valorClienteUsuario == null ? '' : String(valorClienteUsuario)}
         onChange={(e) => onClienteUsuario(e.target.value ? Number(e.target.value) : null)}
+        aria-label="Acesso do cliente (opcional)"
+        disabled={bloqueado}
         className="w-full rounded-lg px-3 py-2 text-sm border outline-none"
         style={{
           borderColor: 'var(--cor-borda)',
@@ -125,9 +137,20 @@ function ModalProjeto({
           <option key={c.id} value={c.id}>{c.nome} ({c.username})</option>
         ))}
       </select>
+      {aoSelecionarPlanilha && <section className="mt-4" aria-label="Planilha inicial opcional">
+        <div className="text-[12px] font-medium mb-1.5" style={{ color: 'var(--cor-mutado)' }}>Planilha inicial (opcional)</div>
+        <input ref={inputPlanilhaRef} type="file" accept=".xlsx" className="hidden" disabled={bloqueado} aria-label="Selecionar planilha .xlsx" onChange={(e) => { aoSelecionarPlanilha(e.target.files?.[0]); e.currentTarget.value = '' }} />
+        <div role="button" aria-disabled={bloqueado} aria-busy={bloqueado} tabIndex={bloqueado ? -1 : 0} aria-label="Arraste uma planilha aqui ou clique para selecionar um arquivo .xlsx" onClick={() => !bloqueado && inputPlanilhaRef.current?.click()} onKeyDown={(e) => { if (!bloqueado && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); inputPlanilhaRef.current?.click() } }} onDragOver={(e) => { e.preventDefault(); if (!bloqueado) setArrastando(true) }} onDragLeave={() => setArrastando(false)} onDrop={(e) => { e.preventDefault(); setArrastando(false); if (!bloqueado) aoSelecionarPlanilha(e.dataTransfer.files[0]) }} className="rounded-xl border border-dashed px-4 py-4 text-center transition-colors focus:outline-none focus:ring-2 focus:ring-[#18d6ec]" style={{ borderColor: arrastando ? '#18d6ec' : 'var(--cor-borda)', background: arrastando ? 'rgba(24,214,236,.08)' : 'rgba(255,255,255,.015)', cursor: bloqueado ? 'not-allowed' : 'pointer' }}>
+          {planilha ? <><div className="text-sm font-medium truncate" style={{ color: 'var(--cor-tinta)' }}>{planilha.name}</div><div className="mt-1 text-xs" style={{ color: 'var(--cor-mutado)' }}>Planilha selecionada</div></> : <><div className="text-[13px] font-medium" style={{ color: 'var(--cor-tinta)' }}>Arraste uma planilha aqui</div><div className="mt-0.5 text-[12px]" style={{ color: 'var(--cor-mutado)' }}>ou clique para selecionar um arquivo .xlsx</div></>}
+        </div>
+        {planilha && <div className="flex items-center gap-3 mt-2"><button type="button" disabled={bloqueado} onClick={() => inputPlanilhaRef.current?.click()} className="text-xs underline" style={{ color: 'var(--cor-mutado)' }}>Substituir arquivo</button><button type="button" disabled={bloqueado} onClick={() => aoSelecionarPlanilha(undefined)} className="text-xs underline" style={{ color: 'var(--cor-alerta)' }}>Remover arquivo</button></div>}
+        {erroModal && <div role="alert" className="mt-2 text-xs" style={{ color: 'var(--cor-alerta)' }}>{erroModal}</div>}
+        {erroNome && <div role="alert" className="mt-2 text-xs" style={{ color: 'var(--cor-alerta)' }}>{erroNome}</div>}
+      </section>}
       <div className="flex justify-end gap-2 mt-5">
-        <Botao variante="fantasma" onClick={aoCancelar}>Cancelar</Botao>
-        <Botao onClick={() => void aoSalvar()} disabled={salvando}>Salvar</Botao>
+        <Botao variante="fantasma" onClick={aoCancelar} disabled={bloqueado}>Cancelar</Botao>
+        <Botao onClick={() => void aoSalvar()} disabled={salvando || bloqueado}>{salvando ? 'Salvando…' : 'Salvar'}</Botao>
+      </div>
       </div>
     </Modal>
   )
@@ -149,9 +172,12 @@ export default function ProjetosPage() {
   const [clienteCampo, setClienteCampo] = useState('')
   const [clienteUsuarioCampo, setClienteUsuarioCampo] = useState<number | null>(null)
   const [salvando, setSalvando] = useState(false)
-  const [importando, setImportando] = useState(false)
+  const [planilhaInicial, setPlanilhaInicial] = useState<File | null>(null)
+  const [erroNovo, setErroNovo] = useState('')
+  const [erroArquivo, setErroArquivo] = useState('')
+  const [erroNome, setErroNome] = useState('')
+  const salvandoRef = useRef(false)
   const [busca, setBusca] = useState('')
-  const fileRef = useRef<HTMLInputElement>(null)
 
   function rotaDados(projetoId: number) {
     return construirRotaProjeto(ROTAS_CANONICAS.projetoDados, projetoId) ?? ROTAS_CANONICAS.projetos
@@ -189,6 +215,13 @@ export default function ProjetosPage() {
     setNomeCampo('')
     setClienteCampo('')
     setClienteUsuarioCampo(null)
+    setPlanilhaInicial(null)
+    setErroNovo('')
+    salvandoRef.current = false
+    setSalvando(false)
+    setErroArquivo('')
+    setErroNome('')
+    setErroNovo('')
     setModalNovo(true)
   }
 
@@ -200,18 +233,22 @@ export default function ProjetosPage() {
   }
 
   async function salvarNovo() {
-    if (!nomeCampo.trim()) return
+    if (salvandoRef.current) return
+    if (erroArquivo) return
+    if (!nomeCampo.trim()) { setErroNome('Informe o nome do projeto.'); return }
+    salvandoRef.current = true
     setSalvando(true)
+    setErroNovo('')
+    setErroNome('')
     try {
-      const criado = await api.post<{ id: number }>('/api/projetos', {
-        nome: nomeCampo.trim(),
-        cliente: clienteCampo.trim() || undefined,
-        cliente_usuario_id: clienteUsuarioCampo,
-      })
+      const criado = planilhaInicial
+        ? await (() => { const form = new FormData(); form.append('arquivo', planilhaInicial); form.append('nome', nomeCampo.trim()); if (clienteCampo.trim()) form.append('cliente', clienteCampo.trim()); if (clienteUsuarioCampo != null) form.append('cliente_usuario_id', String(clienteUsuarioCampo)); return api.postForm<{ id: number }>('/api/projetos/importar', form) })()
+        : await api.post<{ id: number }>('/api/projetos', { nome: nomeCampo.trim(), cliente: clienteCampo.trim() || undefined, cliente_usuario_id: clienteUsuarioCampo })
       setModalNovo(false)
       navigate(rotaDados(criado.id))
     } catch (e) {
-      setErro(e instanceof Error ? e.message : 'Erro ao criar projeto.')
+      setErroNovo(e instanceof Error ? e.message : 'Erro ao criar projeto.')
+      salvandoRef.current = false
       setSalvando(false)
     }
   }
@@ -248,29 +285,16 @@ export default function ProjetosPage() {
     }
   }
 
-  async function importarArquivo(file: File) {
-    setImportando(true)
-    setErro('')
-    try {
-      const form = new FormData()
-      form.append('arquivo', file)
-      const criado = await api.postForm<{ id: number }>('/api/projetos/importar', form)
-      navigate(rotaDados(criado.id))
-    } catch (e) {
-      setErro(e instanceof Error ? e.message : 'Erro ao importar planilha.')
-      setImportando(false)
-    } finally {
-      if (fileRef.current) fileRef.current.value = ''
-    }
-  }
-
   function selecionarArquivo(file: File | undefined) {
-    if (!file) return
-    if (!validarArquivoPlanilha(file)) {
-      setErro('Selecione uma planilha .xlsx no template padrão.')
+    if (!file) { setPlanilhaInicial(null); setErroArquivo(''); setErroNovo(''); return }
+    if (!validarArquivoPlanilha(file) || file.size === 0 || file.size > 10 * 1024 * 1024) {
+      setPlanilhaInicial(null)
+      setErroArquivo(!validarArquivoPlanilha(file) ? 'Selecione uma planilha .xlsx no template padrão.' : file.size === 0 ? 'O arquivo selecionado está vazio.' : 'O arquivo deve ter até 10 MB.')
       return
     }
-    void importarArquivo(file)
+    setErroArquivo('')
+    setErroNovo('')
+    setPlanilhaInicial(file)
   }
 
   const totais = useMemo(() => {
@@ -294,20 +318,6 @@ export default function ProjetosPage() {
       acoes={
         !somenteLeitura ? (
           <>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".xlsx"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0]
-                selecionarArquivo(file)
-              }}
-            />
-            <Botao variante="secundario" onClick={() => fileRef.current?.click()} disabled={importando}>
-              {ICONE_UPLOAD}
-              {importando ? 'Importando…' : 'Importar planilha'}
-            </Botao>
             <Botao onClick={abrirNovo}>
               <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
               Novo projeto
@@ -324,33 +334,6 @@ export default function ProjetosPage() {
           <KpiCard rotulo="Saldo mensal" valor={fmtMoeda(totais.saldo)} sub="Somado dos locais" cor="#10b981" atraso={180} />
         </div>
       )}
-
-      <div
-        {...(!somenteLeitura ? { role: 'button' as const, tabIndex: 0 } : {})}
-        aria-label={somenteLeitura ? 'Importação de planilha indisponível para leitura' : 'Importar planilha por arrastar e soltar'}
-        onClick={() => !somenteLeitura && fileRef.current?.click()}
-        onKeyDown={(e) => {
-          if (somenteLeitura) return
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault()
-            fileRef.current?.click()
-          }
-        }}
-        onDragOver={(e) => !somenteLeitura && e.preventDefault()}
-        onDrop={(e) => {
-          if (somenteLeitura) return
-          e.preventDefault()
-          selecionarArquivo(e.dataTransfer.files[0])
-        }}
-        className={`mb-5 rounded-xl border border-dashed px-5 py-4 text-center transition-colors focus:outline-none ${somenteLeitura ? 'cursor-default' : 'cursor-pointer'}`}
-        style={{
-          borderColor: 'var(--cor-borda)',
-          background: 'rgba(46, 89, 246, 0.04)',
-        }}
-      >
-        <div className="text-[13px] font-medium" style={{ color: 'var(--cor-tinta)' }}>{somenteLeitura ? 'Importação indisponível' : 'Arraste uma planilha aqui'}</div>
-        <div className="mt-0.5 text-[12px]" style={{ color: 'var(--cor-mutado)' }}>{somenteLeitura ? 'Seu perfil tem acesso somente para leitura.' : 'ou clique para selecionar um arquivo .xlsx'}</div>
-      </div>
 
       {erro && <div className="text-sm mb-4" style={{ color: 'var(--cor-alerta)' }}>{erro}</div>}
 
@@ -473,13 +456,18 @@ export default function ProjetosPage() {
           valorNome={nomeCampo}
           valorCliente={clienteCampo}
           valorClienteUsuario={clienteUsuarioCampo}
-          onNome={setNomeCampo}
+          onNome={(v) => { setNomeCampo(v); setErroNome('') }}
           onCliente={setClienteCampo}
           onClienteUsuario={setClienteUsuarioCampo}
           clientes={clientes}
           aoSalvar={salvarNovo}
-          aoCancelar={() => setModalNovo(false)}
+          aoCancelar={() => { if (!salvando) setModalNovo(false) }}
           salvando={salvando}
+          planilha={planilhaInicial}
+          aoSelecionarPlanilha={selecionarArquivo}
+          erroModal={erroArquivo || erroNovo}
+          erroNome={erroNome}
+          bloqueado={salvando}
         />
       )}
 

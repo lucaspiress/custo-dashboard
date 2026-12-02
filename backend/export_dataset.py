@@ -43,6 +43,33 @@ def _colunas_do_dataset(dataset: dict, linhas: list[dict]) -> list[str]:
     return colunas
 
 
+def sanitizar_valor_planilha(valor):
+    """Neutraliza strings que possam ser interpretadas como fórmulas por softwares de planilha.
+
+    Preserva None, int, float, bool e outros tipos não-textuais.
+    Preserva strings normais que não iniciam com operadores de fórmula.
+    Neutraliza strings que iniciam (mesmo após espaços em branco ou controles) com '=', '+', '-', '@',
+    ou iniciam com caracteres de controle '\\t' ou '\\r', adicionando um prefixo de apóstrofo (').
+    """
+    if valor is None:
+        return None
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, (int, float)):
+        return valor
+    if not isinstance(valor, str):
+        return valor
+    if not valor:
+        return valor
+    if valor.startswith("'"):
+        return valor
+
+    texto_lstrip = valor.lstrip(" \t\r\n")
+    if texto_lstrip.startswith(("=", "+", "-", "@")) or valor.startswith(("\t", "\r")):
+        return f"'{valor}"
+    return valor
+
+
 def exportar_csv(did, projeto_id, db_url=None) -> bytes:
     dataset = datasets_store.obter_dataset(did, projeto_id, db_url=db_url)
     if dataset is None:
@@ -51,10 +78,14 @@ def exportar_csv(did, projeto_id, db_url=None) -> bytes:
     colunas = _colunas_do_dataset(dataset, linhas)
     buffer = io.StringIO()
     escritor = csv.writer(buffer)
-    escritor.writerow(colunas)
+    escritor.writerow([sanitizar_valor_planilha(c) for c in colunas])
     for linha in linhas:
         dados = linha.get("data_json") or {}
-        escritor.writerow([dados.get(c, "") for c in colunas])
+        linha_saida = []
+        for c in colunas:
+            val = sanitizar_valor_planilha(dados.get(c))
+            linha_saida.append("" if val is None else val)
+        escritor.writerow(linha_saida)
     return buffer.getvalue().encode("utf-8")
 
 
@@ -67,12 +98,12 @@ def exportar_xlsx(did, projeto_id, db_url=None) -> bytes:
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Dados"
-    ws.append(colunas)
+    ws.append([sanitizar_valor_planilha(c) for c in colunas])
     for celula in ws[1]:
         celula.font = openpyxl.styles.Font(bold=True)
     for linha in linhas:
         dados = linha.get("data_json") or {}
-        ws.append([dados.get(c, "") for c in colunas])
+        ws.append([sanitizar_valor_planilha(dados.get(c)) for c in colunas])
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()

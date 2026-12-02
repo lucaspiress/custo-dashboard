@@ -100,6 +100,109 @@ def criar_projeto(nome: str, cliente: str | None = None, cliente_usuario_id: int
         conn.close()
 
 
+def importar_projeto(
+    nome: str,
+    workbook,
+    cliente: str | None = None,
+    cliente_usuario_id: int | None = None,
+) -> dict:
+    """Persist a parsed workbook and its metadata in one transaction."""
+    conn = _conn()
+    try:
+        nome = nome.strip()
+        cliente_norm = (cliente or "").strip() or None
+        if _sqlite():
+            cursor = conn.execute(
+                "insert into projetos (nome, cliente, cliente_usuario_id, criado_em) values (?, ?, ?, ?)",
+                (nome, cliente_norm, cliente_usuario_id, datetime.now().isoformat(timespec="seconds")),
+            )
+            projeto_id = int(cursor.lastrowid)
+            projeto = {
+                "id": projeto_id,
+                "nome": nome,
+                "cliente": cliente_norm,
+                "cliente_usuario_id": cliente_usuario_id,
+            }
+        else:
+            linha = conn.execute(
+                """insert into public.projetos (nome, cliente, cliente_usuario_id)
+                   values (%s, %s, %s)
+                   returning id, nome, cliente, cliente_usuario_id, criado_em""",
+                (nome, cliente_norm, cliente_usuario_id),
+            ).fetchone()
+            projeto_id = linha["id"]
+            projeto = dict(linha)
+
+        for local in workbook.locais:
+            if _sqlite():
+                cursor = conn.execute(
+                    "insert into locais (projeto_id, " + COLS_LOCAL + ") values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        projeto_id,
+                        local.nome.strip(),
+                        _isolar_valor(local.valor_mensal),
+                        _isolar_valor(local.taxa_instalacao),
+                        _isolar_valor(local.custo_manutencao),
+                        _isolar_valor(local.mensal_terceirizada),
+                        _isolar_valor(local.chip_mensal),
+                        _isolar_valor(local.custos_softwares),
+                        _isolar_valor(local.mao_de_obra),
+                        local.data_inst.isoformat() if local.data_inst else None,
+                    ),
+                )
+                local_id = int(cursor.lastrowid)
+            else:
+                linha_local = conn.execute(
+                    """insert into public.locais (projeto_id, """ + COLS_LOCAL + """)
+                       values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       returning id""",
+                    (
+                        projeto_id,
+                        local.nome.strip(),
+                        _isolar_valor(local.valor_mensal),
+                        _isolar_valor(local.taxa_instalacao),
+                        _isolar_valor(local.custo_manutencao),
+                        _isolar_valor(local.mensal_terceirizada),
+                        _isolar_valor(local.chip_mensal),
+                        _isolar_valor(local.custos_softwares),
+                        _isolar_valor(local.mao_de_obra),
+                        local.data_inst.isoformat() if local.data_inst else None,
+                    ),
+                ).fetchone()
+                local_id = linha_local["id"]
+
+            for item in local.itens:
+                qtd = _isolar_valor(item.qtd)
+                valor_unit = _isolar_valor(item.valor_unit)
+                valores_item = (
+                    local_id,
+                    (item.categoria or "").strip(),
+                    (item.cod or "").strip(),
+                    (item.material or "").strip(),
+                    qtd,
+                    valor_unit,
+                    qtd * valor_unit,
+                )
+                if _sqlite():
+                    conn.execute(
+                        "insert into itens (" + COLS_ITEM + ") values (?, ?, ?, ?, ?, ?, ?)",
+                        valores_item,
+                    )
+                else:
+                    conn.execute(
+                        "insert into public.itens (" + COLS_ITEM + ") values (%s, %s, %s, %s, %s, %s, %s)",
+                        valores_item,
+                    )
+
+        conn.commit()
+        return projeto
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def get_projeto(projeto_id: int) -> dict | None:
     conn = _conn()
     try:
