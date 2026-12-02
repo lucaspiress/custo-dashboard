@@ -360,3 +360,173 @@ def test_exportar_xlsx_itens_virtual(cliente, admin):
     assert "material" in cabecalho
     idx_material = cabecalho.index("material")
     assert ws.cell(row=2, column=idx_material + 1).value == "Central de alarme"
+
+
+def test_sanitizar_valor_planilha_unitario():
+    from export_dataset import sanitizar_valor_planilha
+
+    # Casos mínimos exigidos
+    assert sanitizar_valor_planilha("=1+1") == "'=1+1"
+    assert sanitizar_valor_planilha("+1+1") == "'+1+1"
+    assert sanitizar_valor_planilha("-1+1") == "'-1+1"
+    assert sanitizar_valor_planilha("@SUM(A1:A2)") == "'@SUM(A1:A2)"
+    assert sanitizar_valor_planilha("\t=1+1") == "'\t=1+1"
+    assert sanitizar_valor_planilha("\r=1+1") == "'\r=1+1"
+    assert sanitizar_valor_planilha("texto comum") == "texto comum"
+    assert sanitizar_valor_planilha(123) == 123
+    assert sanitizar_valor_planilha("123") == "123"
+    assert sanitizar_valor_planilha(-123) == -123
+    assert sanitizar_valor_planilha(0) == 0
+    assert sanitizar_valor_planilha(None) is None
+
+    # Tipos numéricos e primitivos legítimos preservados
+    assert sanitizar_valor_planilha(-1500) == -1500
+    assert type(sanitizar_valor_planilha(-1500)) is int
+    assert sanitizar_valor_planilha(-1500.5) == -1500.5
+    assert type(sanitizar_valor_planilha(-1500.5)) is float
+    assert sanitizar_valor_planilha(True) is True
+    assert sanitizar_valor_planilha(False) is False
+
+    # Variações adicionais de controles e espaços
+    assert sanitizar_valor_planilha("   =1+1") == "'   =1+1"
+    assert sanitizar_valor_planilha("   -1+1") == "'   -1+1"
+    assert sanitizar_valor_planilha("\ttexto") == "'\ttexto"
+    assert sanitizar_valor_planilha("\rtexto") == "'\rtexto"
+    assert sanitizar_valor_planilha("'=1+1") == "'=1+1"  # Não adiciona apóstrofo duplo
+
+
+def test_exportar_csv_formula_injection(cliente, admin):
+    projeto = _criar_projeto(cliente)
+    # Criar dataset com cabeçalho potencialmente perigoso e colunas normais
+    dataset = _criar_dataset(cliente, projeto["id"], nome="DS Formula Inj")
+    cliente.patch(
+        f"/api/projetos/{projeto['id']}/datasets/{dataset['id']}",
+        json={"schema_json": {"colunas": ["item", "=INJ_COL", "valor_num"]}},
+    )
+
+    linhas_teste = [
+        {"item": "=1+1", "=INJ_COL": "+1+1", "valor_num": -123},
+        {"item": "-1+1", "=INJ_COL": "@SUM(A1:A2)", "valor_num": 123},
+        {"item": "\t=1+1", "=INJ_COL": "\r=1+1", "valor_num": 0},
+        {"item": "texto comum", "=INJ_COL": None, "valor_num": -1500},
+    ]
+    resp_add = cliente.post(
+        f"/api/datasets/{dataset['id']}/rows",
+        json={"rows": [{"row_index": idx, "data_json": l} for idx, l in enumerate(linhas_teste)]},
+    )
+    assert resp_add.status_code == 200
+
+    resposta = cliente.get(f"/api/datasets/{dataset['id']}/export.csv")
+    assert resposta.status_code == 200
+    assert resposta.headers["content-type"].startswith("text/csv")
+    texto = resposta.content.decode("utf-8")
+
+    leitor = list(csv.reader(io.StringIO(texto)))
+    cabecalho = leitor[0]
+    # Cabeçalho malicioso neutralizado
+    assert cabecalho[0] == "item"
+    assert cabecalho[1] == "'=INJ_COL"
+    assert cabecalho[2] == "valor_num"
+
+    linhas_csv = leitor[1:]
+    assert len(linhas_csv) == 4
+
+    # Linha 0: =1+1, +1+1, -123
+    assert linhas_csv[0][0] == "'=1+1"
+    assert linhas_csv[0][1] == "'+1+1"
+    assert linhas_csv[0][2] == "-123"  # número legítimo
+
+    # Linha 1: -1+1, @SUM(A1:A2), 123
+    assert linhas_csv[1][0] == "'-1+1"
+    assert linhas_csv[1][1] == "'@SUM(A1:A2)"
+    assert linhas_csv[1][2] == "123"
+
+    # Linha 2: \t=1+1, \r=1+1, 0
+    assert linhas_csv[2][0] == "'\t=1+1"
+    assert linhas_csv[2][1] == "'\r=1+1"
+    assert linhas_csv[2][2] == "0"
+
+    # Linha 3: texto comum, None, -1500
+    assert linhas_csv[3][0] == "texto comum"
+    assert linhas_csv[3][1] == ""  # None vira vazio no CSV
+    assert linhas_csv[3][2] == "-1500"
+
+
+def test_exportar_xlsx_formula_injection(cliente, admin):
+    projeto = _criar_projeto(cliente)
+    dataset = _criar_dataset(cliente, projeto["id"], nome="DS XLSX Formula Inj")
+    cliente.patch(
+        f"/api/projetos/{projeto['id']}/datasets/{dataset['id']}",
+        json={"schema_json": {"colunas": ["item", "=INJ_COL", "valor_num"]}},
+    )
+
+    linhas_teste = [
+        {"item": "=1+1", "=INJ_COL": "+1+1", "valor_num": -123},
+        {"item": "-1+1", "=INJ_COL": "@SUM(A1:A2)", "valor_num": 123},
+        {"item": "\t=1+1", "=INJ_COL": "\r=1+1", "valor_num": 0},
+        {"item": "texto comum", "=INJ_COL": None, "valor_num": -1500.75},
+    ]
+    resp_add = cliente.post(
+        f"/api/datasets/{dataset['id']}/rows",
+        json={"rows": [{"row_index": idx, "data_json": l} for idx, l in enumerate(linhas_teste)]},
+    )
+    assert resp_add.status_code == 200
+
+    resposta = cliente.get(f"/api/datasets/{dataset['id']}/export.xlsx")
+    assert resposta.status_code == 200
+    assert resposta.content[:2] == b"PK"
+
+    # Carregar com openpyxl e inspecionar os tipos de células
+    wb = openpyxl.load_workbook(io.BytesIO(resposta.content))
+    ws = wb.active
+
+    # Cabeçalho na linha 1
+    c_item = ws.cell(row=1, column=1)
+    c_inj = ws.cell(row=1, column=2)
+    c_num = ws.cell(row=1, column=3)
+    assert c_item.value == "item"
+    assert c_item.data_type == "s"
+    assert c_inj.value == "'=INJ_COL"
+    assert c_inj.data_type == "s"
+    assert c_num.value == "valor_num"
+    assert c_num.data_type == "s"
+
+    # Linha 2: =1+1, +1+1, -123 numérico
+    row2 = [ws.cell(row=2, column=col) for col in range(1, 4)]
+    assert row2[0].value == "'=1+1"
+    assert row2[0].data_type == "s"  # string, NUNCA 'f' (fórmula)
+    assert row2[1].value == "'+1+1"
+    assert row2[1].data_type == "s"
+    assert row2[2].value == -123
+    assert row2[2].data_type == "n"  # número real mantido
+
+    # Linha 3: -1+1, @SUM(A1:A2), 123
+    row3 = [ws.cell(row=3, column=col) for col in range(1, 4)]
+    assert row3[0].value == "'-1+1"
+    assert row3[0].data_type == "s"
+    assert row3[1].value == "'@SUM(A1:A2)"
+    assert row3[1].data_type == "s"
+    assert row3[2].value == 123
+    assert row3[2].data_type == "n"
+
+    # Linha 4: \t=1+1, \r=1+1, 0
+    row4 = [ws.cell(row=4, column=col) for col in range(1, 4)]
+    assert row4[0].value == "'\t=1+1"
+    assert row4[0].data_type == "s"
+    assert row4[1].value in ("'\r=1+1", "'\n=1+1")  # openpyxl/OOXML normaliza \r para \n
+    assert row4[1].data_type == "s"
+    assert row4[2].value == 0
+    assert row4[2].data_type == "n"
+
+    # Linha 5: texto comum, None, -1500.75
+    row5 = [ws.cell(row=5, column=col) for col in range(1, 4)]
+    assert row5[0].value == "texto comum"
+    assert row5[0].data_type == "s"
+    assert row5[1].value is None
+    assert row5[2].value == -1500.75
+    assert row5[2].data_type == "n"
+
+    # Garantir que NENHUMA célula em toda a planilha tem data_type 'f' (fórmula)
+    for row in ws.iter_rows():
+        for celula in row:
+            assert celula.data_type != "f", f"Célula {celula.coordinate} exportada indevidamente como fórmula: {celula.value}"

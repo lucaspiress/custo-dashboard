@@ -1,9 +1,57 @@
 import type { ReactElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
+const hookHarness = {
+  instances: new Map<string, { hookCount: number; renderCount: number }>(),
+  activeInstance: null as { hookCount: number; renderCount: number } | null,
+  currentHookIndex: 0,
+
+  startRender(instanceId: string) {
+    this.currentHookIndex = 0
+    let instance = this.instances.get(instanceId)
+    if (!instance) {
+      instance = { hookCount: 0, renderCount: 0 }
+      this.instances.set(instanceId, instance)
+    }
+    this.activeInstance = instance
+    instance.renderCount++
+  },
+
+  recordHook() {
+    this.currentHookIndex++
+    if (this.activeInstance && this.activeInstance.renderCount > 1) {
+      if (this.currentHookIndex > this.activeInstance.hookCount) {
+        throw new Error('Rendered more hooks than during the previous render.')
+      }
+    }
+  },
+
+  endRender() {
+    if (this.activeInstance) {
+      if (this.activeInstance.renderCount > 1 && this.currentHookIndex < this.activeInstance.hookCount) {
+        throw new Error('Rendered fewer hooks than during the previous render.')
+      }
+      this.activeInstance.hookCount = this.currentHookIndex
+      this.activeInstance = null
+    }
+  },
+
+  reset() {
+    this.instances.clear()
+    this.activeInstance = null
+    this.currentHookIndex = 0
+  },
+}
+
 vi.mock('react', async () => {
   const actual = await vi.importActual<typeof import('react')>('react')
-  return { ...actual, useMemo: (factory: () => unknown) => factory() }
+  return {
+    ...actual,
+    useMemo: (factory: () => unknown) => {
+      hookHarness.recordHook()
+      return factory()
+    },
+  }
 })
 
 import PlotlyChart from './PlotlyChart'
@@ -77,5 +125,68 @@ describe('PlotlyChart', () => {
 
     expect(textoDentro(alerta)).toBe('Não foi possível exibir este gráfico.')
     expect(elementosDentro(arvore).find((elemento) => elemento.type === 'table')).toBeUndefined()
+  })
+
+  it('preserva a ordem e quantidade de hooks na transição inválido -> válido (Rules of Hooks)', () => {
+    hookHarness.reset()
+    const instanceId = 'plotly-transicao-invalido-valido'
+    const jsonInvalido = '{ json quebrado'
+    const jsonValido = JSON.stringify({
+      data: [{ type: 'bar', name: 'Custos', x: ['A', 'B'], y: [10, 20] }],
+      layout: { title: 'Gráfico de Teste' },
+    })
+
+    // 1. Renderizar com figJson inválido
+    hookHarness.startRender(instanceId)
+    const renderInvalido = PlotlyChart({ figJson: jsonInvalido }) as unknown as ReactElement
+    hookHarness.endRender()
+
+    const alerta = elementoComAtributo(renderInvalido, 'div', 'role', 'alert')
+    expect(textoDentro(alerta)).toBe('Não foi possível exibir este gráfico.')
+
+    // 2. Rerenderizar o MESMO componente com figJson válido
+    // Em caso de violação de Rules of Hooks, uma exceção seria lançada aqui
+    hookHarness.startRender(instanceId)
+    const renderValido = PlotlyChart({ figJson: jsonValido }) as unknown as ReactElement
+    hookHarness.endRender()
+
+    // 3. Confirmar que nenhuma exceção ocorreu e a estrutura esperada é renderizada
+    const secao = elementoComAtributo(renderValido, 'section', 'aria-label', 'Gráfico de Teste')
+    expect(textoDentro(secao)).toContain('2 ponto(s) de dados em Gráfico de Teste')
+    const tabela = elementosDentro(renderValido).find((elemento) => elemento.type === 'table')
+    expect(tabela).toBeDefined()
+    expect(textoDentro(tabela)).toContain('Dados de Gráfico de Teste')
+  })
+
+  it('preserva a ordem e quantidade de hooks no ciclo válido -> inválido -> válido', () => {
+    hookHarness.reset()
+    const instanceId = 'plotly-ciclo-completo'
+    const jsonInvalido = 'invalido'
+    const jsonValido1 = JSON.stringify({
+      data: [{ type: 'scatter', name: 'Serie 1', x: [1], y: [100] }],
+      layout: { title: 'Gráfico Inicial' },
+    })
+    const jsonValido2 = JSON.stringify({
+      data: [{ type: 'scatter', name: 'Serie 2', x: [2], y: [200] }],
+      layout: { title: 'Gráfico Recuperado' },
+    })
+
+    // Render 1: Válido
+    hookHarness.startRender(instanceId)
+    const r1 = PlotlyChart({ figJson: jsonValido1 }) as unknown as ReactElement
+    hookHarness.endRender()
+    expect(textoDentro(elementoComAtributo(r1, 'section', 'aria-label', 'Gráfico Inicial'))).toContain('Gráfico Inicial')
+
+    // Render 2: Inválido
+    hookHarness.startRender(instanceId)
+    const r2 = PlotlyChart({ figJson: jsonInvalido }) as unknown as ReactElement
+    hookHarness.endRender()
+    expect(textoDentro(elementoComAtributo(r2, 'div', 'role', 'alert'))).toBe('Não foi possível exibir este gráfico.')
+
+    // Render 3: Válido novamente
+    hookHarness.startRender(instanceId)
+    const r3 = PlotlyChart({ figJson: jsonValido2 }) as unknown as ReactElement
+    hookHarness.endRender()
+    expect(textoDentro(elementoComAtributo(r3, 'section', 'aria-label', 'Gráfico Recuperado'))).toContain('Gráfico Recuperado')
   })
 })

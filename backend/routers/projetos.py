@@ -1,7 +1,7 @@
 import re
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 
 import analysis
@@ -297,50 +297,64 @@ def relatorio(projeto_id: int, usuario: dict = Depends(usuario_atual)) -> Respon
     )
 
 
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10MB
+
+
+async def _nome_importacao(request: Request) -> str | None:
+    formulario = await request.form()
+    if "nome" in formulario:
+        return str(formulario.get("nome") or "")
+    return request.query_params.get("nome")
+
+
 @router.post("/importar")
 def importar(
     arquivo: UploadFile = File(...),
-    nome: str | None = None,
+    request: Request = None,
+    nome: str | None = Form(None),
+    nome_resolvido: str | None = Depends(_nome_importacao),
+    cliente: str | None = Form(None),
+    cliente_usuario_id: str | None = Form(None),
     usuario: dict = Depends(admin_obrigatorio),
 ) -> dict:
     if not arquivo.filename or not arquivo.filename.lower().endswith(".xlsx"):
         raise HTTPException(status_code=400, detail="O arquivo precisa ser .xlsx no template padrão.")
-    dados_bytes = arquivo.file.read()
+    dados_bytes = arquivo.file.read(MAX_UPLOAD_SIZE + 1)
+    if len(dados_bytes) > MAX_UPLOAD_SIZE:
+        raise HTTPException(status_code=413, detail="Arquivo excede o limite de 10MB.")
+    if not dados_bytes:
+        raise HTTPException(status_code=400, detail="Arquivo vazio.")
+    if not dados_bytes.startswith(b"PK"):
+        raise HTTPException(status_code=400, detail="Arquivo não é uma planilha XLSX válida.")
     try:
         workbook = loader.carregar(dados_bytes)
     except ValueError as erro:
         raise HTTPException(status_code=400, detail=str(erro))
-    except Exception as erro:
-        raise HTTPException(status_code=400, detail=f"Erro ao ler o arquivo: {erro}")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Erro ao ler o arquivo XLSX.")
 
-    nome_projeto = (nome or "").strip() or arquivo.filename.rsplit(".", 1)[0].strip()
-    projeto = projetos_store.criar_projeto(nome_projeto)
-    for local in workbook.locais:
-        criado = projetos_store.criar_local(
-            projeto["id"],
-            {
-                "nome": local.nome,
-                "valor_mensal": local.valor_mensal,
-                "taxa_instalacao": local.taxa_instalacao,
-                "custo_manutencao": local.custo_manutencao,
-                "mensal_terceirizada": local.mensal_terceirizada,
-                "chip_mensal": local.chip_mensal,
-                "custos_softwares": local.custos_softwares,
-                "mao_de_obra": local.mao_de_obra,
-                "data_inst": local.data_inst.isoformat() if local.data_inst else None,
-            },
+    if request is not None:
+        nome = nome_resolvido
+    if nome is not None and not nome.strip():
+        raise HTTPException(status_code=400, detail="Informe o nome do projeto.")
+    nome_projeto = (nome.strip() if nome is not None else arquivo.filename.rsplit(".", 1)[0].strip())
+    if not nome_projeto:
+        raise HTTPException(status_code=400, detail="Informe o nome do projeto.")
+    cliente_uid = None
+    if cliente_usuario_id is not None:
+        try:
+            cliente_uid = int(cliente_usuario_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="cliente_usuario_id inválido.")
+    try:
+        projeto = projetos_store.importar_projeto(
+            nome_projeto,
+            workbook,
+            cliente=cliente,
+            cliente_usuario_id=cliente_uid,
         )
-        for item in local.itens:
-            projetos_store.criar_item(
-                criado["id"],
-                {
-                    "categoria": item.categoria,
-                    "cod": item.cod,
-                    "material": item.material,
-                    "qtd": item.qtd,
-                    "valor_unit": item.valor_unit,
-                },
-            )
+    except Exception:
+        raise HTTPException(status_code=500, detail="Não foi possível importar o projeto.")
     return {"id": projeto["id"], "nome": projeto["nome"], "avisos": workbook.avisos}
 
 

@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 
 import openpyxl
+import pytest
 from fastapi.testclient import TestClient
 
 from fixtures import planilha_base
@@ -226,6 +227,87 @@ def test_importar_arquivo_invalido(cliente, admin):
         files={"arquivo": ("p.xlsx", b"nao-e-xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
     )
     assert resposta.status_code == 400
+
+
+def test_importar_arquivo_excede_limite_10mb(cliente, admin):
+    # 10MB + 1 byte deve ser rejeitado com 413
+    conteudo_grande = b"PK" + b"0" * (10 * 1024 * 1024 - 1)
+    resposta = cliente.post(
+        "/api/projetos/importar",
+        files={"arquivo": ("grande.xlsx", conteudo_grande, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert resposta.status_code == 413
+    assert resposta.json()["detail"] == "Arquivo excede o limite de 10MB."
+
+
+def test_importar_arquivo_exatamente_no_limite_10mb(cliente, admin):
+    # Exatamente 10MB não é barrado pela trava de tamanho (não retorna 413)
+    conteudo_limite = b"PK" + b"0" * (10 * 1024 * 1024 - 2)
+    resposta = cliente.post(
+        "/api/projetos/importar",
+        files={"arquivo": ("limite.xlsx", conteudo_limite, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert resposta.status_code == 400
+    assert resposta.status_code != 413
+
+
+def test_importar_arquivo_vazio(cliente, admin):
+    resposta = cliente.post(
+        "/api/projetos/importar",
+        files={"arquivo": ("vazio.xlsx", b"", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert resposta.status_code == 400
+    assert resposta.json()["detail"] == "Arquivo vazio."
+
+
+def test_importar_arquivo_extensao_invalida(cliente, admin):
+    resposta = cliente.post(
+        "/api/projetos/importar",
+        files={"arquivo": ("dados.csv", b"a,b,c", "text/csv")},
+    )
+    assert resposta.status_code == 400
+    assert resposta.json()["detail"] == "O arquivo precisa ser .xlsx no template padrão."
+
+
+def test_importar_stream_gigante_nao_le_integralmente():
+    # Comprova que arquivo muito acima de 10MB não é lido integralmente
+    from fastapi import HTTPException, UploadFile
+    from routers.projetos import MAX_UPLOAD_SIZE, importar
+
+    class StreamContador:
+        def __init__(self, total_bytes):
+            self.total_bytes = total_bytes
+            self.bytes_lidos = 0
+
+        def read(self, n=-1):
+            if n == -1:
+                lido = self.total_bytes - self.bytes_lidos
+            else:
+                lido = min(n, self.total_bytes - self.bytes_lidos)
+            self.bytes_lidos += lido
+            return b"A" * lido
+
+    stream = StreamContador(100 * 1024 * 1024)  # 100 MB
+    upload = UploadFile(file=stream, filename="planilha_gigante.xlsx")
+
+    with pytest.raises(HTTPException) as exc_info:
+        importar(arquivo=upload, usuario={"papel": "admin"})
+
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.detail == "Arquivo excede o limite de 10MB."
+    # Apenas MAX_UPLOAD_SIZE + 1 bytes foram lidos, NUNCA os 100MB
+    assert stream.bytes_lidos == MAX_UPLOAD_SIZE + 1
+
+
+def test_importar_rbac_usuario_403(cliente, admin):
+    cliente.post("/api/users", json={"nome": "Consultor", "username": "consultor_imp", "senha": "senha12345", "papel": "usuario"})
+    _login_como(cliente, "consultor_imp", "senha12345")
+    resposta = cliente.post(
+        "/api/projetos/importar",
+        files={"arquivo": ("p.xlsx", b"qualquer", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert resposta.status_code == 403
+    assert resposta.json() == {"detail": "Acesso restrito a administradores."}
 
 
 def test_exportar_planilha(cliente, admin, tmp_path):

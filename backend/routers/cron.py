@@ -9,7 +9,7 @@ import pdf_generator
 import publicacoes_store
 import r2_client
 import relatorios_store
-from routers.dashboards import _executar_widget
+from routers.dashboards import _executar_widget, _validar_datasets_dashboard
 
 router = APIRouter(prefix="/api", tags=["cron"])
 
@@ -31,10 +31,11 @@ def processar_agendamentos(authorization: str = Header(...)) -> dict:
             dashboard = dashboards_store.obter_dashboard_por_id(int(publicacao["dashboard_id"]))
             if dashboard is None:
                 continue
+            _validar_datasets_dashboard(dashboard)
             widgets_data = []
             for w in dashboard["widgets"]:
                 try:
-                    data = _executar_widget(w, [])
+                    data = _executar_widget(w, [], projeto_id=int(dashboard["projeto_id"]))
                 except ValueError:
                     data = {}
                 widgets_data.append({"widget": w, "data": data})

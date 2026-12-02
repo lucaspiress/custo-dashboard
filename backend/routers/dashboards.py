@@ -2,9 +2,57 @@ from fastapi import APIRouter, Depends, HTTPException
 
 import agregador
 import dashboards_store
+import datasets_store
 from deps import exigir_projeto, usuario_atual
 
 router = APIRouter(prefix="/api", tags=["dashboards"])
+_MAX_ID_DATASET = 9_223_372_036_854_775_807
+
+
+def _numero_dataset(valor: str) -> int:
+    if not valor.isascii() or not valor.isdigit():
+        raise HTTPException(status_code=404, detail="Dataset não encontrado.")
+    normalizado = valor.lstrip("0") or "0"
+    if len(normalizado) > 19:
+        raise HTTPException(status_code=404, detail="Dataset não encontrado.")
+    return int(normalizado)
+
+
+def _dataset_do_projeto(dataset_id, projeto_id: int) -> str:
+    if isinstance(dataset_id, bool):
+        raise HTTPException(status_code=404, detail="Dataset não encontrado.")
+    if isinstance(dataset_id, int):
+        numero = dataset_id
+        virtual = None
+    elif isinstance(dataset_id, str):
+        valor = dataset_id.strip()
+        virtual = None
+        for prefixo in ("locais-", "itens-"):
+            if valor.startswith(prefixo):
+                sufixo = valor[len(prefixo):]
+                numero = _numero_dataset(sufixo)
+                virtual = prefixo + str(numero)
+                break
+        else:
+            numero = _numero_dataset(valor)
+    else:
+        raise HTTPException(status_code=404, detail="Dataset não encontrado.")
+
+    if numero <= 0 or numero > _MAX_ID_DATASET:
+        raise HTTPException(status_code=404, detail="Dataset não encontrado.")
+    canonical = virtual or str(numero)
+    dataset = datasets_store.obter_dataset(canonical, projeto_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset não encontrado.")
+    return str(dataset["id"])
+
+
+def _validar_datasets_dashboard(dashboard: dict) -> None:
+    projeto_id = int(dashboard["projeto_id"])
+    for widget in dashboard.get("widgets", []):
+        widget["dataset_id"] = _dataset_do_projeto(widget.get("dataset_id"), projeto_id)
+    for slicer in dashboard.get("slicers", []):
+        slicer["dataset_id"] = _dataset_do_projeto(slicer.get("dataset_id"), projeto_id)
 
 
 def _dashboard_ou_404(dbid: int, usuario: dict) -> dict:
@@ -79,12 +127,13 @@ def excluir(projeto_id: int, dbid: int, usuario: dict = Depends(usuario_atual)) 
 @router.post("/dashboards/{dbid}/widgets")
 def adicionar_widget(dbid: int, dados: dict, usuario: dict = Depends(usuario_atual)) -> dict:
     dashboard = _dashboard_ou_404(dbid, usuario)
+    dataset_id = _dataset_do_projeto(dados.get("dataset_id"), int(dashboard["projeto_id"]))
     try:
         return dashboards_store.adicionar_widget(
             dbid,
             int(dashboard["projeto_id"]),
             dados.get("type"),
-            dados.get("dataset_id"),
+            dataset_id,
             config_json=dados.get("config_json"),
             position_json=dados.get("position_json"),
         )
@@ -94,15 +143,19 @@ def adicionar_widget(dbid: int, dados: dict, usuario: dict = Depends(usuario_atu
 
 @router.patch("/dashboards/{dbid}/widgets/{wid}")
 def atualizar_widget(dbid: int, wid: int, dados: dict, usuario: dict = Depends(usuario_atual)) -> dict:
-    _dashboard_ou_404(dbid, usuario)
+    dashboard = _dashboard_ou_404(dbid, usuario)
     widget = dashboards_store.obter_widget(wid)
     if widget is None or int(widget["dashboard_id"]) != dbid:
         raise HTTPException(status_code=404, detail="Widget não encontrado.")
+    dataset_input = dados.get("dataset_id")
+    if dataset_input is None or (isinstance(dataset_input, str) and not dataset_input.strip()):
+        dataset_input = widget["dataset_id"]
+    dataset_id = _dataset_do_projeto(dataset_input, int(dashboard["projeto_id"]))
     try:
         atualizado = dashboards_store.atualizar_widget(
             wid,
             type=dados.get("type"),
-            dataset_id=dados.get("dataset_id"),
+            dataset_id=dataset_id,
             config_json=dados.get("config_json"),
             position_json=dados.get("position_json"),
             ordem=dados.get("ordem"),
@@ -125,11 +178,12 @@ def excluir_widget(dbid: int, wid: int, usuario: dict = Depends(usuario_atual)) 
 
 @router.post("/dashboards/{dbid}/slicers")
 def adicionar_slicer(dbid: int, dados: dict, usuario: dict = Depends(usuario_atual)) -> dict:
-    _dashboard_ou_404(dbid, usuario)
+    dashboard = _dashboard_ou_404(dbid, usuario)
+    dataset_id = _dataset_do_projeto(dados.get("dataset_id"), int(dashboard["projeto_id"]))
     try:
         return dashboards_store.adicionar_slicer(
             dbid,
-            dados.get("dataset_id"),
+            dataset_id,
             dados.get("field"),
             dados.get("tipo"),
             values_json=dados.get("values_json"),
@@ -181,9 +235,9 @@ def _dados_pivot(resultado: dict, config: dict) -> dict:
     return {"colunas": colunas, "linhas": linhas}
 
 
-def _executar_widget(widget: dict, slicers_ativos: list[dict]) -> dict:
+def _executar_widget(widget: dict, slicers_ativos: list[dict], *, projeto_id: int) -> dict:
     config = widget["config_json"] or {}
-    dataset_id = widget["dataset_id"]
+    dataset_id = _dataset_do_projeto(widget.get("dataset_id"), projeto_id)
     wtype = widget["type"]
     if wtype in ("bar", "line", "area", "pie"):
         x = config.get("x")
@@ -214,8 +268,8 @@ def _executar_widget(widget: dict, slicers_ativos: list[dict]) -> dict:
 
 @router.post("/dashboards/{dbid}/query")
 def query(dbid: int, dados: dict, usuario: dict = Depends(usuario_atual)) -> dict:
-    _dashboard_ou_404(dbid, usuario)
-    dashboard = dashboards_store.obter_dashboard_por_id(dbid)
+    dashboard = _dashboard_ou_404(dbid, usuario)
+    _validar_datasets_dashboard(dashboard)
     widgets = dashboard["widgets"]
     slicers = dashboard["slicers"]
 
@@ -242,7 +296,7 @@ def query(dbid: int, dados: dict, usuario: dict = Depends(usuario_atual)) -> dic
     widgets_out = []
     for w in widgets:
         try:
-            data = _executar_widget(w, slicers_ativos)
+            data = _executar_widget(w, slicers_ativos, projeto_id=int(dashboard["projeto_id"]))
         except ValueError as erro:
             raise HTTPException(status_code=400, detail=str(erro))
         widgets_out.append({"widget_id": int(w["id"]), "type": w["type"], "data": data})
